@@ -2,7 +2,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { getStats, getHistory } from './database';
-import { isAvailable } from './llm';
+import { isAvailable, getConfig } from './llm';
 
 export function createServer(): Hono {
   const app = new Hono();
@@ -11,11 +11,16 @@ export function createServer(): Hono {
 
   // ─── Health Check ─────────────────────────────────────────
   app.get('/', (c) => {
+    const llmConfig = getConfig();
     return c.json({
       name: 'Job Finder Bot',
       version: '2.0.0',
       status: 'running',
-      llm: isAvailable() ? 'connected' : 'no API key',
+      llm: {
+        available: isAvailable(),
+        provider: llmConfig.provider,
+        model: llmConfig.model,
+      },
       runtime: 'Bun + Hono',
     });
   });

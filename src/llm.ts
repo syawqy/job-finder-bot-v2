@@ -1,29 +1,42 @@
-// ─── LLM Module — Guardrail + Intent Classification ────────
-// Uses Xiaomi MiMo for both guardrail (job-related check) and NLP classification
+// ─── LLM Module — Universal OpenAI-Compatible Client ────────
+// Works with any provider: OpenAI, Anthropic, Google, Groq,
+// Together, Mistral, Xiaomi MiMo, Ollama, LM Studio, etc.
+//
+// Just set LLM_BASE_URL + LLM_API_KEY + LLM_MODEL in .env
 import axios from 'axios';
-import fs from 'fs';
-import path from 'path';
 import type { Intent, ClassifyResult } from './types';
 
-// ─── Configuration ──────────────────────────────────────────
+// ─── Provider Configuration ─────────────────────────────────
+// Supports any OpenAI-compatible /chat/completions endpoint.
+//
+// Examples:
+//   OpenAI:     https://api.openai.com/v1        gpt-4o-mini
+//   Groq:       https://api.groq.com/openai/v1   llama-3.1-8b-instant
+//   Together:   https://api.together.xyz/v1       meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo
+//   Ollama:     http://localhost:11434/v1         llama3
+//   LM Studio:  http://localhost:1234/v1          local-model
+//   Xiaomi MiMo: https://api.xiaomimimo.com/v1   mimo-v2.5-pro
+//   Anthropic:  https://api.anthropic.com/v1      claude-3-haiku-20240307 (needs proxy)
 
-let API_KEY = process.env.XIAOMI_API_KEY || '';
-const BASE_URL = process.env.XIAOMI_BASE_URL || 'https://api.xiaomimimo.com/v1';
-const MODEL = 'mimo-v2.5-pro';
+const BASE_URL = process.env.LLM_BASE_URL || 'https://api.xiaomimimo.com/v1';
+const MODEL = process.env.LLM_MODEL || 'mimo-v2.5-pro';
+const TIMEOUT = parseInt(process.env.LLM_TIMEOUT || '30000');
 
-// Try reading from Hermes .env if not in environment
+// API key resolution: LLM_API_KEY → XIAOMI_API_KEY → Hermes .env
+let API_KEY = process.env.LLM_API_KEY || process.env.XIAOMI_API_KEY || '';
 if (!API_KEY) {
   try {
-    const envPath = path.join(process.env.HOME || '/home/ubuntu', '.hermes', '.env');
+    const fs = require('fs');
+    const envPath = require('path').join(process.env.HOME || '/home/ubuntu', '.hermes', '.env');
     if (fs.existsSync(envPath)) {
-      const envContent = fs.readFileSync(envPath, 'utf-8');
-      const match = envContent.match(/XIAOMI_API_KEY=(.+)/);
+      const content = fs.readFileSync(envPath, 'utf-8');
+      const match = content.match(/(?:LLM_API_KEY|XIAOMI_API_KEY)=(.+)/);
       if (match) API_KEY = match[1].trim();
     }
   } catch { /* ignore */ }
 }
 
-// ─── System Prompt — Combined Guardrail + Classifier ────────
+// ─── System Prompt ──────────────────────────────────────────
 
 const SYSTEM_PROMPT = `Kamu adalah asisten bot pencari kerja di Indonesia. Tugasmu:
 
@@ -57,7 +70,7 @@ CONTOH:
 {"intent":"NEXT","jobType":null,"location":null,"reply":null}
 {"intent":"HISTORY","jobType":null,"location":null,"reply":null}
 {"intent":"RESET","jobType":null,"location":null,"reply":null}
-{"intent":"HELP","jobType":null,"location":null,"reply":"Cara pakai:\n1. Ketik posisi + lokasi, misal 'developer jakarta'\n2. Atau ketik 'remote' untuk kerja jarak jauh\n3. Ketik 'lanjut' untuk lihat hasil berikutnya\n4. Ketik 'riwayat' untuk lihat pencarian sebelumnya"}
+{"intent":"HELP","jobType":null,"location":null,"reply":"Cara pakai:\\n1. Ketik posisi + lokasi, misal 'developer jakarta'\\n2. Atau ketik 'remote' untuk kerja jarak jauh\\n3. Ketik 'lanjut' untuk lihat hasil berikutnya\\n4. Ketik 'riwayat' untuk lihat pencarian sebelumnya"}
 
 ATURAN:
 - Selalu response dalam format JSON
@@ -66,37 +79,49 @@ ATURAN:
 - Jika lokasi tidak disebutkan, set location ke null
 - "remote"/"wfh" = location "remote"`;
 
-// ─── Classify with LLM ─────────────────────────────────────
+// ─── Core LLM Call ──────────────────────────────────────────
+
+async function callLLM(messages: { role: string; content: string }[], opts: {
+  temperature?: number;
+  maxTokens?: number;
+  timeout?: number;
+} = {}): Promise<string> {
+  if (!API_KEY) throw new Error('No LLM API key configured');
+
+  const res = await axios.post(`${BASE_URL}/chat/completions`, {
+    model: MODEL,
+    messages,
+    temperature: opts.temperature ?? 0.1,
+    max_tokens: opts.maxTokens ?? 200,
+  }, {
+    timeout: opts.timeout ?? TIMEOUT,
+    headers: {
+      'Authorization': `Bearer ${API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+  });
+
+  return res.data.choices?.[0]?.message?.content || '';
+}
+
+// ─── Classify Intent ────────────────────────────────────────
 
 export async function classify(text: string): Promise<ClassifyResult> {
   if (!API_KEY) {
-    console.warn('[LLM] No API key, using fallback');
+    console.warn('[LLM] No API key, using regex fallback');
     return fallbackClassify(text);
   }
 
   try {
     console.log(`🧠 [LLM] Classifying: "${text.substring(0, 60)}..."`);
 
-    const res = await axios.post(`${BASE_URL}/chat/completions`, {
-      model: MODEL,
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: text },
-      ],
-      temperature: 0.1,
-      max_tokens: 200,
-    }, {
-      timeout: 30000,
-      headers: {
-        'Authorization': `Bearer ${API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-    });
+    const content = await callLLM([
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: text },
+    ], { temperature: 0.1, maxTokens: 200 });
 
-    const content = res.data.choices?.[0]?.message?.content || '';
     console.log(`🧠 [LLM] Response: ${content.substring(0, 120)}`);
 
-    // Parse JSON from response
     const jsonMatch = content.match(/\{[\s\S]*\}/);
     if (!jsonMatch) throw new Error('No JSON in response');
 
@@ -113,54 +138,37 @@ export async function classify(text: string): Promise<ClassifyResult> {
   }
 }
 
-// ─── Generate Natural Response ──────────────────────────────
+// ─── Generate Natural Reply ─────────────────────────────────
 
 export async function generateReply(intent: string, data: Record<string, any> = {}): Promise<string | null> {
   if (!API_KEY) return null;
 
-  const prompt = `Generate a natural Indonesian response for a job search bot.
+  try {
+    return await callLLM([
+      { role: 'user', content: `Generate a natural Indonesian response for a job search bot.
 Intent: ${intent}
 Data: ${JSON.stringify(data)}
 Rules: Friendly, concise (2-3 sentences), Indonesian, include emojis.
-Response (plain text only):`;
-
-  try {
-    const res = await axios.post(`${BASE_URL}/chat/completions`, {
-      model: MODEL,
-      messages: [{ role: 'user', content: prompt }],
-      temperature: 0.7,
-      max_tokens: 150,
-    }, {
-      timeout: 20000,
-      headers: {
-        'Authorization': `Bearer ${API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-    });
-
-    return res.data.choices?.[0]?.message?.content?.trim() || null;
+Response (plain text only):` },
+    ], { temperature: 0.7, maxTokens: 150, timeout: 20000 });
   } catch {
     return null;
   }
 }
 
-// ─── Fallback (Regex-based) ─────────────────────────────────
+// ─── Regex Fallback (no LLM) ────────────────────────────────
 
 function fallbackClassify(text: string): ClassifyResult {
   const t = text.toLowerCase().trim();
 
-  // Greeting
   if (/^(halo|hai|hi|hey|selamat (pagi|siang|sore|malam)|assalam|salam)/.test(t)) {
     return { intent: 'GREETING', jobType: null, location: null, reply: 'Halo! 👋 Saya bot pencari kerja. Ketik posisi yang kamu cari!' };
   }
-
-  // Navigation
   if (/^(lanjut|next|lagi|berikut)/.test(t)) return { intent: 'NEXT', jobType: null, location: null, reply: null };
   if (/^(riwayat|history)/.test(t)) return { intent: 'HISTORY', jobType: null, location: null, reply: null };
   if (/^(reset|ulang|mulai ulang)/.test(t)) return { intent: 'RESET', jobType: null, location: null, reply: null };
   if (/^(bantuan|help|cara pakai|gimana pakai)/.test(t)) return { intent: 'HELP', jobType: null, location: null, reply: null };
 
-  // Job search patterns
   const jobPatterns = [
     /(?:cari|loker|lowongan|butuh|mau|info)\s+(.+)/i,
     /(?:lowongan|loker)\s+(.+?)(?:\s+di\s+(.+))?$/i,
@@ -185,4 +193,12 @@ function fallbackClassify(text: string): ClassifyResult {
 
 export function isAvailable(): boolean {
   return !!API_KEY;
+}
+
+export function getConfig(): { provider: string; model: string; hasKey: boolean } {
+  return {
+    provider: BASE_URL,
+    model: MODEL,
+    hasKey: !!API_KEY,
+  };
 }
