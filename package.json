@@ -1,0 +1,16 @@
+{
+  "name": "job-finder-bot",
+  "version": "2.0.0",
+  "scripts": {
+    "dev": "bun run --watch src/index.ts",
+    "start": "bun run src/index.ts"
+  },
+  "dependencies": {
+    "grammy": "^1.44.0",
+    "hono": "^4.7.0",
+    "axios": "^1.18.1"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  }
+}
